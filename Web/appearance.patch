@@ -1,0 +1,366 @@
+--- a/main.js
++++ b/main.js
+@@ -145,6 +145,15 @@
+   var savePos = layoutUi.savePos
+   var placeFromStorage = layoutUi.placeFromStorage
+   var repositionForAnchor = layoutUi.repositionForAnchor
++
++  function resizePet(nextSize) {
++    if (nextSize === settings.size) return
++    layoutUi.resizeAtFeet(function () {
++      settings.size = nextSize
++      layout()
++    })
++    if (bubbleApi?.isShown()) refreshBubble()
++  }
+   var settle = layoutUi.settle
+ 
+   // ————————————————————— 命中测试（静态命中区）—————————————————————
+@@ -464,8 +473,8 @@
+     launchAgent: window.closureCompanion?.launchAgent,
+     quit: window.closureCompanion?.quit,
+     settings: settings, saveSettings: saveSettings, resolveFlip: resolveFlip,
+-    layout: layout, repositionForAnchor: repositionForAnchor, applyOpacity: applyOpacity,
+-    hideBubble: hideBubble, refreshBubble: () => { if (bubbleApi?.isShown()) refreshBubble() },
++    resizePet: resizePet, applyOpacity: applyOpacity,
++    hideBubble: hideBubble, previewBubble: () => bubbleApi?.previewAppearance(),
+     audioEnsure: audioEnsure, loadSounds: loadSounds, playSound: playSound,
+     updateVoice: audio.stopVoice,
+     previewVoice: (id) => {
+@@ -613,14 +622,14 @@
+         setSettings: function (patch) {
+           if (patch) {
+             if (patch.mirror) settings.mirror = patch.mirror
+-            if (patch.size) settings.size = Number(patch.size)
++            if (patch.size !== undefined) resizePet(normalizeSettings({ size: patch.size }, settings).size)
+             if (typeof patch.bubble === 'boolean') settings.bubble = patch.bubble
+             Object.assign(settings, normalizeSettings({ bubbleFontSize: patch.bubbleFontSize, bubbleScale: patch.bubbleScale }, settings))
+             if (patch.opacity) settings.opacity = Number(patch.opacity)
+             if (typeof patch.sound === 'boolean') settings.sound = patch.sound
+             if (patch.volume !== undefined) settings.volume = Number(patch.volume)
+           }
+-          saveSettings(true); layout(); repositionForAnchor(); resolveFlip(); applyOpacity()
++          saveSettings(true); resolveFlip(); applyOpacity()
+           if (!settings.bubble) hideBubble()
+           else if (bubbleApi?.isShown()) refreshBubble()
+         },
+--- a/ui/layout.js
++++ b/ui/layout.js
+@@ -11,6 +11,7 @@
+   var canvas = deps.canvas
+   var settings = deps.settings
+   var pet = deps.pet
++  var resizeAnchor
+ 
+   function size() {
+     return { w: host.offsetWidth || 0, h: host.offsetHeight || 0 }
+@@ -67,6 +68,7 @@
+       localStorage.setItem(POS_KEY, JSON.stringify({
+         x: Math.round(pet.pos.x), y: Math.round(pet.pos.y),
+         h: pet.anchor.h, v: pet.anchor.v, flipped: pet.flipped,
++        viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
+       }))
+     } catch (err) {}
+   }
+@@ -78,10 +80,14 @@
+       pet.anchor = { h: saved.h || null, v: saved.v || null }
+       var x = saved.x
+       var y = saved.y
+-      if (saved.h === 'right') x = window.innerWidth - s.w - MARGIN
+-      if (saved.h === 'left') x = MARGIN
+-      if (saved.v === 'bottom') y = window.innerHeight - s.h - MARGIN
+-      if (saved.v === 'top') y = MARGIN
++      if (saved.viewportWidth !== window.innerWidth) {
++        if (saved.h === 'right') x = window.innerWidth - s.w - MARGIN
++        if (saved.h === 'left') x = MARGIN
++      }
++      if (saved.viewportHeight !== window.innerHeight) {
++        if (saved.v === 'bottom') y = window.innerHeight - s.h - MARGIN
++        if (saved.v === 'top') y = MARGIN
++      }
+       pet.pos = clampPos(x, y)
+     } else {
+       pet.pos = defaultPos()
+@@ -103,6 +109,22 @@
+     applyPosition()
+   }
+ 
++  function resizeAtFeet(resize) {
++    if (!pet.pos) { resize(); return }
++    // Keep the same reference point when a larger size reaches the screen edge.
++    if (resizeAnchor?.position !== pet.pos) {
++      var previous = size()
++      resizeAnchor = { x: pet.pos.x + previous.w / 2, y: pet.pos.y + previous.h }
++    }
++    host.style.transition = 'opacity .35s ease'
++    resize()
++    var next = size()
++    pet.pos = clampPos(resizeAnchor.x - next.w / 2, resizeAnchor.y - next.h)
++    resizeAnchor.position = pet.pos
++    applyPosition()
++    savePos()
++  }
++
+   function settle() {
+     var s = size()
+     var cx = pet.pos.x + s.w / 2
+@@ -136,6 +158,7 @@
+     savePos: savePos,
+     placeFromStorage: placeFromStorage,
+     repositionForAnchor: repositionForAnchor,
++    resizeAtFeet: resizeAtFeet,
+     settle: settle,
+   }
+ }
+--- a/ui/panel.js
++++ b/ui/panel.js
+@@ -1,6 +1,6 @@
+ // dsh-closure-pet — 设置面板（工厂）
+ //
+-// 依赖注入：settings / saveSettings / resolveFlip / layout / repositionForAnchor /
++// 依赖注入：settings / saveSettings / resolveFlip / resizePet /
+ // applyOpacity / hideBubble / audioEnsure / loadSounds / playSound / size / pet / resetPosition。
+ // 面板 DOM 懒创建（第一次 open 时），关闭只是 display:none。
+ 
+@@ -13,8 +13,6 @@
+   var settings = deps.settings
+   var saveSettings = deps.saveSettings
+   var resolveFlip = deps.resolveFlip
+-  var layout = deps.layout
+-  var repositionForAnchor = deps.repositionForAnchor
+   var applyOpacity = deps.applyOpacity
+   var hideBubble = deps.hideBubble
+   var audioEnsure = deps.audioEnsure
+@@ -26,6 +24,7 @@
+ 
+   // ————————————————————— 设置面板 —————————————————————
+   var panel = null
++  let resizePanelAnchor
+   let runtimePoll = 0
+   function panelIsOpen() { return !!(panel && panel.style.display === 'block') }
+ 
+@@ -183,7 +182,7 @@
+     }
+ 
+     // 大小
+-    var sizeRow = row('大小')
++    var sizeRow = row('立绘大小')
+     var sizeWrap = document.createElement('span')
+     sizeWrap.style.cssText = 'display:inline-flex;align-items:center;gap:8px'
+     var slider = document.createElement('input')
+@@ -192,16 +191,17 @@
+     slider.max = String(SIZE_MAX)
+     slider.step = '0.05'
+     slider.value = String(settings.size)
++    slider.setAttribute('aria-label', '立绘大小')
+     slider.style.cssText = 'width:96px;accent-color:#7d86ff;cursor:pointer'
+     var sizeText = document.createElement('span')
+     sizeText.style.cssText = 'width:34px;text-align:right;color:#cfd6e6'
+     sizeText.textContent = Math.round(settings.size * 100) + '%'
+     var saveTimer = 0
+     slider.addEventListener('input', function () {
+-      settings.size = Math.min(SIZE_MAX, Math.max(SIZE_MIN, Number(slider.value) || 1))
++      if (!resizePanelAnchor) resizePanelAnchor = { ...pet.pos, ...size() }
++      deps.resizePet(slider.valueAsNumber)
+       sizeText.textContent = Math.round(settings.size * 100) + '%'
+-      layout()
+-      repositionForAnchor()
++      slider.setAttribute('aria-valuetext', sizeText.textContent)
+       clearTimeout(saveTimer)
+       saveTimer = setTimeout(saveSettings, 250)
+     })
+@@ -276,7 +276,7 @@
+         settings[key] = input.valueAsNumber
+         sync()
+         saveSettings(false)
+-        deps.refreshBubble()
++        deps.previewBubble()
+       })
+       wrap.append(input, value)
+       settingRow.appendChild(wrap)
+@@ -284,9 +284,9 @@
+       sync()
+       return settingRow
+     }
+-    bubbleSlider('对话字号', 'bubbleFontSize', BUBBLE_FONT_MIN, BUBBLE_FONT_MAX, 1, value => value + ' px')
++    bubbleSlider('基础字号', 'bubbleFontSize', BUBBLE_FONT_MIN, BUBBLE_FONT_MAX, 1, value => value + ' px')
+     bubbleSlider('气泡大小', 'bubbleScale', BUBBLE_SCALE_MIN, BUBBLE_SCALE_MAX, 0.05, value => Math.round(value * 100) + '%')
+-      .title = '调整气泡宽度与留白，文字由对话字号独立控制。'
++      .title = '按比例缩放整个气泡。'
+     function syncBubbleControls() { bubbleControls.forEach(sync => sync()) }
+ 
+     // 透明度
+@@ -468,6 +468,7 @@
+     if (panelApi) {
+       panelApi.slider.value = String(settings.size)
+       panelApi.sizeText.textContent = Math.round(settings.size * 100) + '%'
++      panelApi.slider.setAttribute('aria-valuetext', panelApi.sizeText.textContent)
+       panelApi.syncFps()
+       panelApi.syncBubbleControls()
+       panelApi.syncMirrorButtons()
+@@ -485,17 +486,18 @@
+   function positionPanel() {
+     if (!panelIsOpen()) return
+     // 放在桌宠上方；下方放不下就放下方
+-    var s = size()
++    const anchor = resizePanelAnchor ?? { ...pet.pos, ...size() }
+     var pw = panel.offsetWidth
+     var ph = panel.offsetHeight
+-    var left = Math.max(8, Math.min(pet.pos.x + s.w / 2 - pw / 2, window.innerWidth - pw - 8))
+-    var top = pet.pos.y - ph - 8
+-    if (top < 8) top = Math.max(8, Math.min(window.innerHeight - ph - 8, pet.pos.y + s.h + 8))
++    var left = Math.max(8, Math.min(anchor.x + anchor.w / 2 - pw / 2, window.innerWidth - pw - 8))
++    var top = anchor.y - ph - 8
++    if (top < 8) top = Math.max(8, Math.min(window.innerHeight - ph - 8, anchor.y + anchor.h + 8))
+     panel.style.left = Math.round(left) + 'px'
+     panel.style.top = Math.round(top) + 'px'
+   }
+ 
+   function closePanel() {
++    resizePanelAnchor = null
+     clearInterval(runtimePoll)
+     runtimePoll = 0
+     if (panel) panel.style.display = 'none'
+--- a/ui/bubble.js
++++ b/ui/bubble.js
+@@ -70,7 +70,7 @@
+ 
+   // ————————————————————— 气泡（像素风）—————————————————————
+   // 结构：一个 fixed 容器里放「SVG 背景（像素边框 + 硬阴影）+ 文本层」，
+-  // 默认 24px（像素字体的 2×）；字号与气泡宽度/留白可独立调整。
++  // 100% 时按基础字号排版，气泡比例同时作用于文字和外框。
+   var BUBBLE_SIZE = 24
+   var BUBBLE_LINE = 28
+   var BUBBLE_PAD = 12
+@@ -78,6 +78,9 @@
+   var BUBBLE_CORNER = 6
+   var TAIL_W = 14
+   var TAIL_H = 10
++  var FRAME_STROKE = 2
++  var FRAME_SHADOW = 3
++  var FRAME_OVERFLOW = 6
+   var bubbleEl = null
+   var bubbleTextEl = null
+   var bubbleTailEl = null
+@@ -222,9 +225,13 @@
+     BUBBLE_CORNER = Math.max(4, Math.round(6 * appearance.bubbleScale))
+     TAIL_W = Math.max(8, Math.round(14 * appearance.bubbleScale))
+     TAIL_H = Math.max(6, Math.round(10 * appearance.bubbleScale))
+-    BUBBLE_SIZE = appearance.bubbleFontSize
+-    BUBBLE_MAX_W = Math.max(BUBBLE_FONT_MIN, Math.min(330 * appearance.bubbleScale,
+-      window.innerWidth - 16 - 6 - 4 - BUBBLE_PAD * 2))
++    FRAME_STROKE = Math.max(1, Math.round(2 * appearance.bubbleScale))
++    FRAME_SHADOW = Math.max(1, Math.round(3 * appearance.bubbleScale))
++    FRAME_OVERFLOW = FRAME_SHADOW * 2
++    BUBBLE_SIZE = Math.round(appearance.bubbleFontSize * appearance.bubbleScale)
++    const minFont = Math.round(BUBBLE_FONT_MIN * appearance.bubbleScale)
++    BUBBLE_MAX_W = Math.max(minFont, Math.min(330 * appearance.bubbleScale,
++      window.innerWidth - 16 - FRAME_OVERFLOW - (BUBBLE_PAD + FRAME_STROKE) * 2))
+     // 折行规则：
+     //   1) 文本里**显式写的 `\n` 优先作为硬换行**（调用方自己控制分行）；
+     //   2) 每段再按像素宽度软折行，避免单行把气泡拉得过宽。
+@@ -243,26 +250,26 @@
+       }
+       h = wrapped.length * BUBBLE_LINE + BUBBLE_PAD * 2 + TAIL_H
+       // Only reduce the displayed font when the requested layout cannot fit on screen.
+-      if (h + 6 <= window.innerHeight - 16 || BUBBLE_SIZE <= BUBBLE_FONT_MIN) break
++      if (h + FRAME_OVERFLOW <= window.innerHeight - 16 || BUBBLE_SIZE <= minFont) break
+       BUBBLE_SIZE--
+     } while (true)
+     lines = wrapped
+     var widest = 0
+     for (var i = 0; i < lines.length; i++) widest = Math.max(widest, measureText(lines[i]))
+-    var w = Math.ceil(widest) + BUBBLE_PAD * 2 + 4
++    var w = Math.ceil(widest) + (BUBBLE_PAD + FRAME_STROKE) * 2
+     // 对齐到偶数像素，保证像素边缘清晰
+     w = Math.ceil(w / 2) * 2
+     h = Math.ceil(h / 2) * 2
+     bubbleW = w
+     bubbleH = h
+     // 容器本身没有内容流（子元素全是绝对定位），必须显式给尺寸
+-    bubbleEl.style.width = (w + 6) + 'px'
+-    bubbleEl.style.height = (h + 6) + 'px'
++    bubbleEl.style.width = (w + FRAME_OVERFLOW) + 'px'
++    bubbleEl.style.height = (h + FRAME_OVERFLOW) + 'px'
+ 
+     drawBubbleFrame(tailCenterX, tailUp)
+     bubbleTextEl.style.fontSize = BUBBLE_SIZE + 'px'
+     bubbleTextEl.style.lineHeight = BUBBLE_LINE + 'px'
+-    bubbleTextEl.style.left = (BUBBLE_PAD + 2) + 'px'
++    bubbleTextEl.style.left = (BUBBLE_PAD + FRAME_STROKE) + 'px'
+     bubbleTextEl.textContent = lines.join('\n')
+   }
+ 
+@@ -275,15 +282,18 @@
+       Math.max(8, (tailCenterX || w / 2) - TAIL_W / 2),
+       w - TAIL_W - 8,
+     ))
+-    var key = [w, h, tailX, !!tailUp, BUBBLE_CORNER, TAIL_W, TAIL_H].join(':')
++    var key = [w, h, tailX, !!tailUp, BUBBLE_CORNER, TAIL_W, TAIL_H, FRAME_STROKE, FRAME_SHADOW].join(':')
+     if (key === bubbleFrameKey) return
+     bubbleFrameKey = key
+-    bubbleSvg.setAttribute('width', String(w + 6))
+-    bubbleSvg.setAttribute('height', String(h + 6))
+-    bubbleSvg.setAttribute('viewBox', `0 0 ${w + 6} ${h + 6}`)
++    const width = w + FRAME_OVERFLOW
++    const height = h + FRAME_OVERFLOW
++    bubbleSvg.setAttribute('width', String(width))
++    bubbleSvg.setAttribute('height', String(height))
++    bubbleSvg.setAttribute('viewBox', `0 0 ${width} ${height}`)
++    const path = bubblePath(w, h, tailX, tailUp)
+     bubbleSvg.innerHTML =
+-      '<path d="' + bubblePath(w, h, tailX, tailUp) + '" fill="#000" fill-opacity=".32" transform="translate(3,3)"/>' +
+-      '<path d="' + bubblePath(w, h, tailX, tailUp) + '" fill="#ffffff" stroke="#20232a" stroke-width="2"/>'
++      `<path d="${path}" fill="#000" fill-opacity=".32" transform="translate(${FRAME_SHADOW},${FRAME_SHADOW})"/>` +
++      `<path d="${path}" fill="#ffffff" stroke="#20232a" stroke-width="${FRAME_STROKE}"/>`
+ 
+   }
+ 
+@@ -345,11 +355,23 @@
+     // 尾巴不放在正中：气泡主体朝屏幕内侧展开，尾巴落在宽度的 32% / 68% 处
+     var ratio = centerX < window.innerWidth / 2 ? 0.32 : 0.68
+     var left = Math.round(centerX - bubbleW * ratio)
+-    left = Math.min(Math.max(8, left), Math.max(8, window.innerWidth - bubbleW - 6 - 8))
++    left = Math.min(Math.max(8, left), Math.max(8, window.innerWidth - bubbleW - FRAME_OVERFLOW - 8))
+     var top = Math.round(bounds.top - bubbleH - 2)
+     var below = top < 8
+     if (below) top = Math.round(bounds.top + bounds.height + 2)
+-    top = Math.min(Math.max(8, top), Math.max(8, window.innerHeight - bubbleH - 6 - 8))
++    top = Math.min(Math.max(8, top), Math.max(8, window.innerHeight - bubbleH - FRAME_OVERFLOW - 8))
++    if (bubbleMode === 'appearance') {
++      const panel = document.getElementById('dsh-closure-pet-settings')?.getBoundingClientRect()
++      const width = bubbleW + FRAME_OVERFLOW
++      const height = bubbleH + FRAME_OVERFLOW
++      if (panel?.width && left < panel.right && left + width > panel.left &&
++          top < panel.bottom && top + height > panel.top) {
++        if (panel.left - width >= 16) left = Math.floor(panel.left) - width - 8
++        else if (panel.right + width <= window.innerWidth - 16) left = Math.ceil(panel.right) + 8
++        else if (panel.top - height >= 16) { top = Math.floor(panel.top) - height - 8; below = false }
++        else if (panel.bottom + height <= window.innerHeight - 16) { top = Math.ceil(panel.bottom) + 8; below = true }
++      }
++    }
+     bubbleEl.style.left = left + 'px'
+     bubbleEl.style.top = top + 'px'
+     // 弹出动画的轴心：在桌宠上方时用底边，翻到下方时用顶边
+@@ -442,6 +464,13 @@
+     return true
+   }
+ 
++  function previewAppearance() {
++    if (!settings.bubble) return
++    if (!bubbleShown) showBubble(null, null, '气泡预览', 'appearance')
++    else refreshBubble()
++    if (bubbleMode === 'appearance' && bubbleShown) scheduleHide(2200)
++  }
++
+   function showQuota() {
+     if (!settings.bubble) return false
+     showBubble(null, null, '', 'quota')
+@@ -517,6 +546,6 @@
+   }
+ 
+   ensureFont()
+-  return { show: showBubble, showDialogue, showQuota: showQuota, showInteraction: showInteraction, refresh: refreshBubble, follow: followBubble, hide: hideBubble,
++  return { show: showBubble, showDialogue, showQuota: showQuota, showInteraction: showInteraction, previewAppearance, refresh: refreshBubble, follow: followBubble, hide: hideBubble,
+     hideDialogue: () => { if (bubbleMode !== 'quota') hideBubble() }, dispose: dispose, isShown: function () { return bubbleShown } }
+ }

@@ -1,0 +1,38 @@
+# 可露希尔桌宠 macOS 版
+
+独立运行的 macOS 桌宠，沿用 Closure-Codex 的动画、音效、配音和设置界面，使用 AppKit 和 WebKit 显示透明悬浮窗。
+
+## 构建
+
+需要 macOS 15.4 或更新版本、Xcode 命令行工具和 Python 3。
+
+```sh
+./build.sh
+open 'dist/Closure Companion.app'
+```
+
+构建脚本会下载指定版本的上游项目，供本地构建使用。游戏素材归原权利人所有，来源和许可随应用附带。请参阅[上游授权声明](https://github.com/OndoP3901/Closure-Codex/blob/bd79643d2452e17acd9ed3f13c1e58cafa3d8b40/THIRD-PARTY-NOTICES.md)。
+
+## 使用
+
+- 左键点击触发互动，拖动调整位置，右键打开设置。
+- 中键查看 Codex 额度、积分和当前会话 Token。触控板用户可从菜单栏的爪印菜单打开同一个气泡。
+- 设置中可选择中文、日语、英语或韩语配音，试听和编排语音，也可调整大小、透明度、帧率、音量和气泡。菜单栏还可显隐桌宠和复制 Codex 深色配色。
+- 「立绘大小」以脚下中心为锚点。靠近屏幕边缘时会限制位置，让角色保持在屏幕内。「基础字号」设定 100% 时的字号，「气泡大小」等比缩放文字和外框，并实时预览。
+- Codex 联动使用本地会话记录，额度通过本机 Codex App Server 查询。安装在标准位置的 Codex 桌面版和命令行可直接使用。审批和异常提示取决于客户端是否写入相应事件。
+- DSH、WorkBuddy 和 Antigravity 保留启动入口。它们的任务、额度和主题联动尚未接入 macOS。Codex 配色可按应用的主题导入方式使用。
+
+## 验证
+
+```sh
+app='dist/Closure Companion.app/Contents/MacOS/ClosureCompanion'
+"$app" --smoke
+"$app" --smoke-canvas
+"$app" --probe-activity
+"$app" --probe-quota
+# 已登录 Codex 并有近期对话时可验证完整的数据通路
+"$app" --smoke-live
+mkdir -p .build
+xcrun swiftc Sources/Codex.swift Sources/Quota.swift Tests/CodexActivityTests.swift -o .build/activity-tests
+.build/activity-tests
+```
