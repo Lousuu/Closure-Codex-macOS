@@ -22,6 +22,16 @@ open 'dist/Closure Companion.app'
 - Codex 联动使用本地会话记录，额度通过本机 Codex App Server 查询。安装在标准位置的 Codex 桌面版和命令行可直接使用。审批和异常提示取决于客户端是否写入相应事件。
 - DSH、WorkBuddy 和 Antigravity 保留启动入口。它们的任务、额度和主题联动尚未接入 macOS。Codex 配色可按应用的主题导入方式使用。
 
+## 随 Codex 启动
+
+构建后运行下面的命令。以后打开 Codex 客户端时，桌宠会一起启动；桌宠已经在运行时会沿用现有进程。
+
+```sh
+./follow-codex.sh enable
+```
+
+如果桌宠已移到其他位置，把 `.app` 的路径加在 `enable` 后面。可用 `./follow-codex.sh status` 查看状态，或用 `./follow-codex.sh disable` 停用。若已开启桌宠自己的「开机自启」，可在桌宠设置里将其关闭，让桌宠在启动 Codex 时再运行。
+
 ## 验证
 
 ```sh
