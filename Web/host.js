@@ -40,7 +40,7 @@ window.closureCompanion = {
 async function updateSettings(message) {
   const result = await post(message)
   const url = new URL(location.href)
-  const linked = String(Boolean(result.codexLinked))
+  const linked = String(Boolean(result.codexLinked || result.dshLinked || result.antigravityLinked))
   if (result.ok && url.searchParams.get('codexLinked') !== linked) {
     setTimeout(() => post({ action: 'reload' }).catch(console.error), 0)
   }

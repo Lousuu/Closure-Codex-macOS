@@ -16,7 +16,8 @@ fi
 app="$PWD/dist/Closure Companion.app"
 contents="$app/Contents"
 web="$contents/Resources/Web"
-mkdir -p "$contents/MacOS" "$web/dsh-closure" .build
+links="$contents/Resources/Links"
+mkdir -p "$contents/MacOS" "$web/dsh-closure" "$links" .build
 cp Web/index.html Web/host.js "$web/"
 printf "{}" > "$web/dsh-closure/config"
 cp .upstream/shared/companion/bridge.js "$web/cursor-bridge.js"
@@ -26,6 +27,9 @@ python3 Web/adapt-panel.py "$web/dsh-closure/assets/src/ui/panel.js"
 cp .upstream/shared/companion/upstream/{LICENSE,NOTICE.md} "$web/dsh-closure/"
 cp .upstream/THIRD-PARTY-NOTICES.md "$contents/Resources/"
 cp .upstream/themes/codex/palette/closure-dark.txt "$contents/Resources/"
+cp Tools/ExternalAgentBridge.cjs "$links/"
+cp .upstream/themes/dsh/renderer.js "$links/dsh-renderer.js"
+cp .upstream/shared/companion/{antigravity-tasks.js,antigravity-quota.js,linked-state.cjs,error-summary.cjs} "$links/"
 cp Info.plist "$contents/"
 xcrun swiftc -O -target "$(uname -m)-apple-macos15.4" -module-cache-path "$PWD/.build" Sources/*.swift \
     -o "$contents/MacOS/ClosureCompanion"

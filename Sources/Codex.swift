@@ -74,6 +74,7 @@ final class CodexActivity {
         companion["tokenUsage"] = tokenUsage
         return [
             "work": ["active": running, "mode": running ? (speaking ? "outputting" : "thinking") : "idle"],
+            "lastActivityAt": (current?.activity.timeIntervalSince1970 ?? 0) * 1000,
             "closureCompanion": companion,
             "turnStartSeq": start,
             "turnEnd": ["seq": end, "kind": endedAs, "errorSeq": errorCount],

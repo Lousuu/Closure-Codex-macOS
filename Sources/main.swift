@@ -41,6 +41,8 @@ final class Companion: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
     private var forceRevealUntil = Date.distantPast
     private let home: URL
     private let activity: CodexActivity
+    private let externalAgents = ExternalAgents()
+    private let linkedActivity = LinkedActivity()
 
     override init() {
         let base = ProcessInfo.processInfo.environment["CODEX_HOME"].flatMap { $0.isEmpty ? nil : $0 }
@@ -119,7 +121,7 @@ final class Companion: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         page.host = PetAssets.host
         page.path = "/index.html"
         page.queryItems = [
-            URLQueryItem(name: "codexLinked", value: nativeSettings["codexLinked"] == true ? "true" : "false"),
+            URLQueryItem(name: "codexLinked", value: !enabledLinks.isEmpty ? "true" : "false"),
             URLQueryItem(name: "canvas", value: args.contains("--smoke-canvas") ? "1" : "0"),
         ]
         web.load(URLRequest(url: page.url!))
@@ -191,6 +193,11 @@ final class Companion: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         value["startAtLogin"] = SMAppService.mainApp.status == .enabled
         var integrations: [String: JSON] = [:]
         for (name, _) in Self.agents {
+            if let agent = ExternalAgent(rawValue: name) {
+                integrations[name] = ["status": externalAgents.status(agent,
+                    enabled: nativeSettings[agent.setting] == true, available: agentURL(name) != nil)]
+                continue
+            }
             integrations[name] = ["status": name == "codex"
                                   ? (codexIsOpen || account != nil ? "connected" : "waiting")
                                   : (agentURL(name) == nil ? "unavailable" : "launchOnly")]
@@ -214,14 +221,15 @@ final class Companion: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
             } catch { return runtime(error: "登录项设置失败。请将桌宠移到「应用程序」后再试。") }
             return runtime()
         }
-        guard ["codexLinked", "showOutsideCodex"].contains(key) else { return runtime(error: "此设置尚未适配 macOS。") }
+        let isExternal = ExternalAgent.allCases.contains(where: { $0.setting == key })
+        guard ["codexLinked", "showOutsideCodex"].contains(key) || isExternal else { return runtime(error: "此设置尚未适配 macOS。") }
         nativeSettings[key] = enabled
         if !smoke { defaults.set(nativeSettings, forKey: "runtime") }
         if key == "codexLinked" {
             if !enabled { account = nil; lastState = [:] }
             nextQuota = .distantPast
-            refreshActivity()
         }
+        if key == "codexLinked" || isExternal { refreshActivity() }
         updateVisibility()
         return runtime()
     }
@@ -238,6 +246,14 @@ final class Companion: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
 
     private func launch(_ agent: String, completion: @escaping (JSON) -> Void) {
         guard let app = agentURL(agent) else { completion(runtime(error: "没有找到该客户端。")); return }
+        if let linked = ExternalAgent(rawValue: agent) {
+            if let error = externalAgents.open(linked, at: app) {
+                completion(runtime(error: error))
+            } else {
+                completion(set(linked.setting, true))
+            }
+            return
+        }
         NSWorkspace.shared.openApplication(at: app, configuration: .init()) { [weak self] _, error in
             DispatchQueue.main.async {
                 guard let owner = self else { return }
@@ -247,17 +263,25 @@ final class Companion: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         }
     }
 
+    private var enabledLinks: Set<String> {
+        Set((["codexLinked"] + ExternalAgent.allCases.map(\.setting)).filter { nativeSettings[$0] == true })
+    }
+
     private func refreshActivity() {
-        guard nativeSettings["codexLinked"] == true else { return }
+        let enabled = enabledLinks
+        let external = externalAgents.collect(Set(ExternalAgent.allCases.filter { enabled.contains($0.setting) }))
+        let followCodex = enabled.contains("codexLinked")
         let linked = codexIsOpen
         let quota = account
         monitorQueue.async { [weak self] in
             guard let self else { return }
-            let snapshot = activity.snapshot(account: quota, clientOpen: linked)
+            let codex = followCodex ? activity.snapshot(account: quota, clientOpen: linked) : nil
+            let snapshot = linkedActivity.snapshot(codex: codex, external: external)
             DispatchQueue.main.async { [weak self] in
-                if self?.nativeSettings["codexLinked"] == true { self?.lastState = snapshot }
+                if self?.enabledLinks == enabled { self?.lastState = snapshot }
             }
         }
+        guard followCodex else { return }
         guard !quotaRunning, Date() >= nextQuota else { return }
         quotaRunning = true
         nextQuota = Date().addingTimeInterval(60)
@@ -328,8 +352,11 @@ final class Companion: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
 
     private func updateVisibility() {
         let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        let externalInFront = ExternalAgent.allCases.contains {
+            $0.bundleID == front && nativeSettings[$0.setting] == true
+        }
         let show = ready && !hidden && (nativeSettings["showOutsideCodex"] == true ||
-                                       front == "com.openai.codex" || Date() < forceRevealUntil)
+                                       front == "com.openai.codex" || externalInFront || Date() < forceRevealUntil)
         if show && panel?.isVisible != true { panel?.orderFrontRegardless() }
         if !show && panel?.isVisible == true { panel?.orderOut(nil) }
     }
